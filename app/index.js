@@ -26,14 +26,9 @@ const logger = winston.createLogger({
         winston.format.errors({ stack: true }),
         winston.format.json()
     ),
-    defaultMeta: { service: 'cdc-consumer' },
+    defaultMeta: { app_service: 'cdc-consumer' },
     transports: [
-        new winston.transports.Console({
-            format: winston.format.combine(
-                winston.format.colorize(),
-                winston.format.simple()
-            ),
-        }),
+        new winston.transports.Console(),
     ],
 });
 

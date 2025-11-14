@@ -4,35 +4,30 @@ filebeat.inputs:
     paths:
       - "/var/lib/docker/containers/*/*.log"
 
-    # Enable JSON parsing for structured logs
-    json:
-      keys_under_root: true
-      add_error_key: true
-      message_key: log
-
     # Processors to enrich log data
     processors:
       - add_docker_metadata:
           host: "unix:///var/run/docker.sock"
 
-      # Decode JSON log messages
+      # Filter to only process logs from nodejs-consumer (do this FIRST)
+      - drop_event:
+          when:
+            not:
+              contains:
+                container.labels.com_docker_compose_service: "nodejs-consumer"
+
+      # Now parse JSON only from nodejs-consumer logs
       - decode_json_fields:
           fields: ["log", "message"]
           max_depth: 2
           target: ""
           overwrite_keys: true
           add_error_key: true
+          process_array: false
 
       # Add cloud metadata (optional)
       - add_host_metadata:
           when.not.contains.tags: forwarded
-
-      # Filter to only process logs from nodejs-consumer
-      - drop_event:
-          when:
-            not:
-              contains:
-                container.labels.com_docker_compose_service: "nodejs-consumer"
 
 # Elasticsearch output configuration
 output.elasticsearch:
