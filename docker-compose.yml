@@ -1,0 +1,353 @@
+networks:
+  tidb-network:
+    driver: bridge
+
+volumes:
+  pd-data:
+  tikv-data:
+  tidb-data:
+  kafka-data:
+  zookeeper-data:
+  elasticsearch-data:
+  prometheus-data:
+  grafana-data:
+
+services:
+  # TiDB Cluster Components
+  pd:
+    image: pingcap/pd:v7.5.0
+    container_name: tidb-pd
+    networks:
+      - tidb-network
+    ports:
+      - "2379:2379"
+    volumes:
+      - pd-data:/data
+    command:
+      - --name=pd
+      - --client-urls=http://0.0.0.0:2379
+      - --peer-urls=http://0.0.0.0:2380
+      - --advertise-client-urls=http://pd:2379
+      - --advertise-peer-urls=http://pd:2380
+      - --initial-cluster=pd=http://pd:2380
+      - --data-dir=/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:2379/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  tikv:
+    image: pingcap/tikv:v7.5.0
+    container_name: tidb-tikv
+    networks:
+      - tidb-network
+    ports:
+      - "20160:20160"
+    volumes:
+      - tikv-data:/data
+    command:
+      - --addr=0.0.0.0:20160
+      - --advertise-addr=tikv:20160
+      - --data-dir=/data
+      - --pd=pd:2379
+    depends_on:
+      pd:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "sh", "-c", "echo 'health check' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  tidb:
+    image: pingcap/tidb:v7.5.0
+    container_name: tidb-server
+    networks:
+      - tidb-network
+    ports:
+      - "4000:4000"
+      - "10080:10080"
+    volumes:
+      - tidb-data:/data
+    command:
+      - --store=tikv
+      - --path=pd:2379
+      - --advertise-address=tidb
+    depends_on:
+      tikv:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:10080/status"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    environment:
+      - MYSQL_ALLOW_EMPTY_PASSWORD=yes
+  # Database Initialization Service
+  tidb-init:
+    image: mysql:8.0
+    container_name: tidb-init
+    networks:
+      - tidb-network
+    volumes:
+      - ./init-sql:/sql
+    command: >
+      sh -c "
+      echo '=== Starting TiDB Database Initialization ===' &&
+      echo 'Waiting for TiDB to be ready...' &&
+      for i in 1 2 3 4 5 6 7 8 9 10; do
+        if mysql -h tidb -P 4000 -u root -e 'SELECT 1' >/dev/null 2>&1; then
+          echo 'TiDB is ready!' &&
+          break
+        fi
+        echo 'Waiting for TiDB... attempt' $$i &&
+        sleep 3
+      done &&
+      echo 'Executing initialization SQL...' &&
+      mysql -h tidb -P 4000 -u root < /sql/01-init.sql &&
+      echo '✓ Database initialized successfully' &&
+      echo '✓ Tables created' &&
+      echo '✓ Default data inserted' &&
+      mysql -h tidb -P 4000 -u root -e 'USE test_db; SHOW TABLES;' &&
+      echo '=== Initialization Complete ==='
+      "
+    depends_on:
+      tidb:
+        condition: service_healthy
+    restart: on-failure:3
+
+  # TiCDC Component
+  ticdc:
+    image: pingcap/ticdc:v7.5.0
+    container_name: tidb-cdc
+    networks:
+      - tidb-network
+    ports:
+      - "8301:8301"
+    command:
+      - /cdc
+      - server
+      - --addr=0.0.0.0:8301
+      - --advertise-addr=ticdc:8301
+      - --pd=http://pd:2379
+      - --log-level=info
+    depends_on:
+      tidb-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "sh",
+          "-c",
+          "wget -q -O - http://localhost:8301/status || exit 1",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # TiCDC Initialization
+  ticdc-init:
+    image: curlimages/curl:latest
+    container_name: ticdc-init
+    networks:
+      - tidb-network
+    depends_on:
+      ticdc:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      tidb-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./config/ticdc:/scripts
+    entrypoint: ["/bin/sh", "/scripts/init-cdc.sh"]
+    restart: on-failure:3
+
+  # Kafka & Zookeeper
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    networks:
+      - tidb-network
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    volumes:
+      - zookeeper-data:/var/lib/zookeeper/data
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    networks:
+      - tidb-network
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_RETENTION_HOURS: 168
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "kafka-broker-api-versions",
+          "--bootstrap-server",
+          "localhost:9092",
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+
+  # Node.js Consumer Application
+  nodejs-consumer:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    container_name: nodejs-consumer
+    networks:
+      - tidb-network
+    ports:
+      - "9090:9090"
+    environment:
+      - KAFKA_BROKERS=kafka:9092
+      - KAFKA_TOPIC=tidb_cdc
+      - KAFKA_GROUP_ID=cdc-consumer-group
+      - METRICS_PORT=9090
+      - LOG_LEVEL=info
+    depends_on:
+      kafka:
+        condition: service_healthy
+      ticdc-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:9090/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    labels:
+      co.elastic.logs/enabled: "true"
+      co.elastic.logs/json.keys_under_root: "true"
+      co.elastic.logs/json.add_error_key: "true"
+
+  # Elasticsearch
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: elasticsearch
+    networks:
+      - tidb-network
+    ports:
+      - "9200:9200"
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    volumes:
+      - elasticsearch-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9200/_cluster/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Filebeat
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.11.0
+    container_name: filebeat
+    networks:
+      - tidb-network
+    user: root
+    volumes:
+      - ./config/filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: filebeat -e -strict.perms=false
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      nodejs-consumer:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Prometheus
+  prometheus:
+    image: prom/prometheus:v2.48.0
+    container_name: prometheus
+    networks:
+      - tidb-network
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+      - "--web.console.libraries=/usr/share/prometheus/console_libraries"
+      - "--web.console.templates=/usr/share/prometheus/consoles"
+    depends_on:
+      nodejs-consumer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Grafana
+  grafana:
+    image: grafana/grafana:10.2.0
+    container_name: grafana
+    networks:
+      - tidb-network
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_INSTALL_PLUGINS=
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./config/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./config/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped

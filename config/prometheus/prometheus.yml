@@ -1,0 +1,70 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: "tidb-cdc-monitoring"
+    environment: "development"
+
+# Alertmanager configuration (optional for future)
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: []
+
+# Rule files (optional for future)
+rule_files:
+  # - "alerts.yml"
+
+# Scrape configurations
+scrape_configs:
+  # Prometheus self-monitoring
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels:
+          service: "prometheus"
+
+  # Node.js CDC Consumer metrics
+  - job_name: "nodejs-consumer"
+    scrape_interval: 10s
+    static_configs:
+      - targets: ["nodejs-consumer:9090"]
+        labels:
+          service: "cdc-consumer"
+          application: "tidb-cdc-processor"
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "(db_operations_total|cdc_.*|nodejs_.*|process_.*)"
+        action: keep
+
+  # TiDB Server metrics
+  - job_name: "tidb"
+    static_configs:
+      - targets: ["tidb:10080"]
+        labels:
+          service: "tidb"
+          component: "database"
+
+  # TiCDC metrics
+  - job_name: "ticdc"
+    static_configs:
+      - targets: ["ticdc:8301"]
+        labels:
+          service: "ticdc"
+          component: "cdc"
+
+  # PD (Placement Driver) metrics
+  - job_name: "pd"
+    static_configs:
+      - targets: ["pd:2379"]
+        labels:
+          service: "pd"
+          component: "cluster-manager"
+
+  # TiKV metrics
+  - job_name: "tikv"
+    static_configs:
+      - targets: ["tikv:20180"]
+        labels:
+          service: "tikv"
+          component: "storage"

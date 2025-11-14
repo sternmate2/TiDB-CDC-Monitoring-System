@@ -1,0 +1,31 @@
+{
+    "name": "tidb-cdc-consumer",
+    "version": "1.0.0",
+    "description": "TiDB CDC Kafka Consumer with Prometheus metrics",
+    "main": "index.js",
+    "scripts": {
+        "start": "node index.js",
+        "dev": "nodemon index.js"
+    },
+    "keywords": [
+        "tidb",
+        "cdc",
+        "kafka",
+        "prometheus",
+        "monitoring"
+    ],
+    "author": "",
+    "license": "MIT",
+    "dependencies": {
+        "kafkajs": "^2.2.4",
+        "prom-client": "^15.1.0",
+        "winston": "^3.11.0",
+        "express": "^4.18.2"
+    },
+    "devDependencies": {
+        "nodemon": "^3.0.2"
+    },
+    "engines": {
+        "node": ">=18.0.0"
+    }
+}

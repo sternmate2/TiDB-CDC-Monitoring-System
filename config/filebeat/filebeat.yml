@@ -1,0 +1,81 @@
+filebeat.inputs:
+  # Docker container logs input
+  - type: container
+    paths:
+      - "/var/lib/docker/containers/*/*.log"
+
+    # Enable JSON parsing for structured logs
+    json:
+      keys_under_root: true
+      add_error_key: true
+      message_key: log
+
+    # Processors to enrich log data
+    processors:
+      - add_docker_metadata:
+          host: "unix:///var/run/docker.sock"
+
+      # Decode JSON log messages
+      - decode_json_fields:
+          fields: ["log", "message"]
+          max_depth: 2
+          target: ""
+          overwrite_keys: true
+          add_error_key: true
+
+      # Add cloud metadata (optional)
+      - add_host_metadata:
+          when.not.contains.tags: forwarded
+
+      # Filter to only process logs from nodejs-consumer
+      - drop_event:
+          when:
+            not:
+              contains:
+                container.labels.com_docker_compose_service: "nodejs-consumer"
+
+# Elasticsearch output configuration
+output.elasticsearch:
+  hosts: ["elasticsearch:9200"]
+  protocol: "http"
+
+  # Index naming pattern with date
+  index: "cdc-events-%{+yyyy.MM.dd}"
+
+  # Pipeline for additional processing (optional)
+  # pipeline: "cdc-logs-pipeline"
+
+# Setup index lifecycle management
+setup.ilm.enabled: false
+setup.template.name: "cdc-events"
+setup.template.pattern: "cdc-events-*"
+setup.template.settings:
+  index.number_of_shards: 1
+  index.number_of_replicas: 0
+
+# Kibana endpoint (optional, for setup)
+setup.kibana:
+  host: "elasticsearch:9200"
+
+# Logging configuration for filebeat itself
+logging.level: info
+logging.to_files: true
+logging.files:
+  path: /var/log/filebeat
+  name: filebeat
+  keepfiles: 7
+  permissions: 0644
+
+# Filebeat monitoring
+monitoring.enabled: false
+
+# General settings
+filebeat.config:
+  modules:
+    path: ${path.config}/modules.d/*.yml
+    reload.enabled: false
+
+# HTTP endpoint for health checks
+http.enabled: true
+http.host: 0.0.0.0
+http.port: 5066
