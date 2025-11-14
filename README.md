@@ -372,23 +372,3 @@ To stop without removing volumes (keeps data):
 ```bash
 docker compose down
 ```
-
-## 📄 License
-
-MIT License
-
-## 👤 Author
-
-Created as a home test assignment demonstrating:
-- Distributed database setup (TiDB)
-- Change Data Capture implementation
-- Real-time message streaming (Kafka)
-- Metrics collection and monitoring (Prometheus)
-- Log aggregation (Elasticsearch + Filebeat)
-- Visualization and dashboards (Grafana)
-- Docker containerization and orchestration
-
----
-
-**Note**: This project was developed with assistance from AI tools. All components have been tested and verified to work together as a complete ecosystem.
-
